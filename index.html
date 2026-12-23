@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080812">
+  <title>Live Phone Connect — Owner</title>
+  <style>
+    :root{color-scheme:dark;--pink:#ff2f83;--cyan:#36e5ff;--panel:rgba(12,15,30,.78)}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:#070812;color:#f7f7ff;font:15px/1.5 Inter,system-ui,Arial,sans-serif}
+    .wallpaper{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-3;opacity:.38}
+    .shade{position:fixed;inset:0;z-index:-2;background:linear-gradient(135deg,rgba(5,7,20,.86),rgba(20,5,30,.76),rgba(0,20,32,.82))}
+    .glow{position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(ellipse at 20% 25%,rgba(255,47,131,.18),transparent 35%),radial-gradient(ellipse at 80% 70%,rgba(54,229,255,.16),transparent 38%);animation:drift 12s ease-in-out infinite alternate}
+    @keyframes drift{to{transform:translate3d(2%, -2%,0) scale(1.06)}}
+    main{width:min(1050px,94vw);margin:0 auto;padding:34px 0 60px}.brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+    .orb{width:13px;height:13px;border-radius:50%;background:var(--pink);box-shadow:0 0 18px var(--pink),0 0 38px var(--cyan)}
+    h1{font-size:clamp(30px,5vw,52px);line-height:1.05;margin:38px 0 10px}h1 span{color:var(--cyan);text-shadow:0 0 22px #36e5ff55}
+    .lead{color:#b9bfd6;max-width:680px}.panel{margin-top:24px;padding:22px;border:1px solid #ffffff20;border-radius:22px;background:var(--panel);backdrop-filter:blur(16px);box-shadow:0 20px 80px #0008}
+    .notice{border-left:3px solid var(--cyan);padding:12px 15px;background:#36e5ff0d;color:#d7faff;border-radius:8px}
+    .actions{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:750;color:#071019;background:linear-gradient(100deg,var(--cyan),#a2f6ff);cursor:pointer}.btn.stop{background:linear-gradient(100deg,#ff3e7b,#ff8caa);color:#210511}.btn:disabled{opacity:.45;cursor:not-allowed}
+    .status{color:#9cefff;min-height:24px}.videos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}.video-card{min-width:0}.video-card h2{font-size:14px;letter-spacing:.08em;text-transform:uppercase;color:#c9d7eb}.video-card video{width:100%;aspect-ratio:16/10;object-fit:contain;background:#02030a;border:1px solid #ffffff25;border-radius:14px}
+    .small{font-size:12px;color:#9ca7c1}.pill{display:inline-block;border:1px solid #ff4b8b66;color:#ff9cbe;border-radius:99px;padding:3px 9px;font-size:11px;letter-spacing:.08em}
+    @media(max-width:700px){.videos{grid-template-columns:1fr}main{padding-top:24px}.panel{padding:16px}}
+  </style>
+</head>
+<body>
+  <!-- Put a licensed, real 8K/4K MP4 at public/wallpaper-8k.mp4.
+       A 4 MB HTML file cannot itself guarantee 8K resolution. -->
+  <video class="wallpaper" autoplay muted loop playsinline aria-hidden="true">
+    <source src="/wallpaper-8k.mp4" type="video/mp4">
+  </video>
+  <div class="shade"></div><div class="glow"></div>
+  <main>
+    <div class="brand"><span class="orb"></span> Live Phone Connect</div>
+    <h1>Your device.<br><span>Your choice to share.</span></h1>
+    <p class="lead">Start a private live session. Your camera and phone screen are shared only after you approve the browser permission prompts. You can stop sharing at any time.</p>
+    <section class="panel">
+      <div class="notice"><strong>Privacy:</strong> Starting this session asks for camera access and then screen-sharing access. Screen sharing may not be supported by every mobile browser. Keep this page open while sharing.</div>
+      <div class="actions">
+        <button class="btn" id="start">Approve &amp; start sharing</button>
+        <button class="btn stop" id="stop" disabled>Stop sharing</button>
+      </div>
+      <p class="status" id="status" role="status" aria-live="polite">Waiting for you to start.</p>
+      <div class="videos">
+        <div class="video-card"><h2>Camera preview</h2><video id="cameraPreview" autoplay muted playsinline></video></div>
+        <div class="video-card"><h2>Screen preview</h2><video id="screenPreview" autoplay muted playsinline></video></div>
+      </div>
+      <p class="small">The viewer link is a private bearer link. Share it only with someone you trust. The session expires automatically.</p>
+    </section>
+  </main>
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    (() => {
+      const statusEl = document.getElementById("status");
+      const startBtn = document.getElementById("start");
+      const stopBtn = document.getElementById("stop");
+      const cameraPreview = document.getElementById("cameraPreview");
+      const screenPreview = document.getElementById("screenPreview");
+      const token = location.pathname.split("/").filter(Boolean).pop();
+      const socket = io();
+      let cameraStream = null, screenStream = null, peer = null, joined = false;
+
+      const say = (message) => { statusEl.textContent = message; };
+      const config = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+      socket.emit("join-session", { token, role: "owner" }, (result) => {
+        if (!result || !result.ok) {
+          say(result?.error || "Could not join this session.");
+          startBtn.disabled = true;
+          return;
+        }
+        joined = true;
+        say("Session ready. Press the button when you are ready to approve sharing.");
+      });
+
+      async function createPeer() {
+        if (peer) peer.close();
+        peer = new RTCPeerConnection(config);
+        peer.onicecandidate = (event) => {
+          if (event.candidate) socket.emit("signal", { candidate: event.candidate });
+        };
+        peer.onconnectionstatechange = () => {
+          if (peer && ["failed","disconnected","closed"].includes(peer.connectionState)) {
+            say("Viewer connection ended. You can stop sharing or wait for a reconnect.");
+          }
+        };
+        if (cameraStream) cameraStream.getTracks().forEach(track => peer.addTrack(track, cameraStream));
+        if (screenStream) screenStream.getTracks().forEach(track => peer.addTrack(track, screenStream));
+        const offer = await peer.createOffer();
+        await peer.setLocalDescription(offer);
+        socket.emit("signal", { description: peer.localDescription });
+      }
+
+      socket.on("viewer-ready", async () => {
+        if (cameraStream && screenStream) {
+          try { await createPeer(); say("Viewer connected. Your approved streams are being sent."); }
+          catch (error) { say("Could not connect to viewer: " + error.message); }
+        }
+      });
+
+      socket.on("signal", async ({ description, candidate } = {}) => {
+        if (!peer) return;
+        try {
+          if (description?.type === "answer") await peer.setRemoteDescription(description);
+          if (candidate) await peer.addIceCandidate(candidate);
+        } catch (error) { say("Connection negotiation error: " + error.message); }
+      });
+
+      startBtn.addEventListener("click", async () => {
+        if (!joined) return;
+        startBtn.disabled = true;
+        try {
+          if (!navigator.mediaDevices.getDisplayMedia) {
+            throw new Error("This browser does not support screen sharing. Try a supported desktop browser or another compatible device.");
+          }
+          say("Approve the camera permission and then the screen-sharing prompt…");
+          // Start both permission requests directly from the button gesture.
+          const cameraRequest = navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          const screenRequest = navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          [cameraStream, screenStream] = await Promise.all([cameraRequest, screenRequest]);
+          cameraPreview.srcObject = cameraStream;
+          screenPreview.srcObject = screenStream;
+
+          screenStream.getVideoTracks()[0].addEventListener("ended", stopSharing);
+          socket.emit("owner-sharing");
+          stopBtn.disabled = false;
+          say("Sharing is active. Your camera and selected screen are available to the private viewer.");
+          if (socket.connected) {
+            // If the viewer joined first, the server's viewer-ready event may have arrived
+            // before permissions completed. Ask the server to notify the viewer again.
+            socket.emit("owner-sharing");
+          }
+        } catch (error) {
+          say("Sharing was not started: " + error.message);
+          stopSharing(false);
+          startBtn.disabled = false;
+        }
+      });
+
+      function stopSharing(notify = true) {
+        if (notify) socket.emit("stop-sharing");
+        if (peer) { peer.close(); peer = null; }
+        [cameraStream, screenStream].forEach(stream => {
+          if (stream) stream.getTracks().forEach(track => track.stop());
+        });
+        cameraStream = null; screenStream = null;
+        cameraPreview.srcObject = null; screenPreview.srcObject = null;
+        stopBtn.disabled = true;
+        startBtn.disabled = false;
+        say("Sharing stopped.");
+      }
+      stopBtn.addEventListener("click", () => stopSharing(true));
+      socket.on("viewer-disconnected", () => say("Viewer disconnected. Your camera and screen remain local until you stop sharing."));
+      socket.on("session-ended", (message) => { stopSharing(false); say(message || "Session ended."); startBtn.disabled = true; });
+      socket.on("disconnect", () => say("Connection to the server was lost."));
+      window.addEventListener("beforeunload", () => {
+        [cameraStream, screenStream].forEach(stream => stream?.getTracks().forEach(track => track.stop()));
+      });
+    })();
+  </script>
+</body>
+</html>

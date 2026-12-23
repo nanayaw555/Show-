@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080812">
+  <title>Live Phone Connect — Viewer</title>
+  <style>
+    :root{color-scheme:dark;--pink:#ff2f83;--cyan:#36e5ff;--panel:rgba(12,15,30,.82)}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:#070812;color:#f7f7ff;font:15px/1.5 Inter,system-ui,Arial,sans-serif}
+    .wallpaper{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-3;opacity:.38}.shade{position:fixed;inset:0;z-index:-2;background:linear-gradient(135deg,#050714e8,#14051de0,#001420e8)}
+    main{width:min(1100px,94vw);margin:auto;padding:34px 0 60px}.brand{font-weight:800;letter-spacing:.08em;text-transform:uppercase}.brand:before{content:"";display:inline-block;width:12px;height:12px;margin-right:10px;border-radius:50%;background:var(--pink);box-shadow:0 0 18px var(--pink)}
+    h1{font-size:clamp(30px,5vw,48px);margin:38px 0 8px}h1 span{color:var(--cyan)}.lead{color:#b9bfd6}
+    .panel{margin-top:24px;padding:22px;border:1px solid #ffffff20;border-radius:22px;background:var(--panel);backdrop-filter:blur(16px)}
+    .status{color:#9cefff;min-height:25px}.videos{display:grid;grid-template-columns:1fr 1fr;gap:16px}.card h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:#c9d7eb}
+    video{width:100%;aspect-ratio:16/10;object-fit:contain;background:#02030a;border:1px solid #ffffff25;border-radius:14px}
+    .tag{display:inline-block;color:#ff9cbe;border:1px solid #ff4b8b66;border-radius:99px;padding:3px 9px;font-size:11px}
+    @media(max-width:700px){.videos{grid-template-columns:1fr}.panel{padding:15px}}
+  </style>
+</head>
+<body>
+  <video class="wallpaper" autoplay muted loop playsinline aria-hidden="true"><source src="/wallpaper-8k.mp4" type="video/mp4"></video>
+  <div class="shade"></div>
+  <main>
+    <div class="brand">Live Phone Connect</div>
+    <h1><span>LIVE</span> viewing room</h1>
+    <p class="lead">This private stream is available only while the phone owner has approved sharing and remains connected.</p>
+    <section class="panel">
+      <span class="tag">PRIVATE SESSION</span>
+      <p class="status" id="status" role="status" aria-live="polite">Connecting to the session…</p>
+      <div class="videos">
+        <div class="card"><h2>Live camera</h2><video id="camera" autoplay playsinline controls></video></div>
+        <div class="card"><h2>Shared phone screen</h2><video id="screen" autoplay playsinline controls></video></div>
+      </div>
+    </section>
+  </main>
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    (() => {
+      const statusEl = document.getElementById("status");
+      const cameraEl = document.getElementById("camera");
+      const screenEl = document.getElementById("screen");
+      const token = location.pathname.split("/").filter(Boolean).pop();
+      const socket = io();
+      let peer = null, cameraStream = new MediaStream(), screenStream = new MediaStream();
+      const say = (message) => { statusEl.textContent = message; };
+      const config = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+      socket.emit("join-session", { token, role: "viewer" }, (result) => {
+        if (!result || !result.ok) {
+          say(result?.error || "This viewing link is invalid or expired.");
+          return;
+        }
+        say("Connected to session. Waiting for the owner to approve and start sharing…");
+      });
+
+      function createPeer() {
+        if (peer) peer.close();
+        cameraStream = new MediaStream();
+        screenStream = new MediaStream();
+        cameraEl.srcObject = cameraStream;
+        screenEl.srcObject = screenStream;
+        peer = new RTCPeerConnection(config);
+        peer.onicecandidate = (event) => {
+          if (event.candidate) socket.emit("signal", { candidate: event.candidate });
+        };
+        peer.ontrack = (event) => {
+          const stream = event.streams[0];
+          const target = stream && stream.getVideoTracks().length
+            ? (stream.getVideoTracks()[0].label.toLowerCase().includes("screen") ? screenStream : cameraStream)
+            : cameraStream;
+          if (event.track.kind === "video") target.addTrack(event.track);
+          say("Live stream connected. If one panel is blank, the browser may not expose track labels; check the other panel.");
+        };
+        return peer;
+      }
+
+      socket.on("signal", async ({ description, candidate } = {}) => {
+        try {
+          if (description?.type === "offer") {
+            const pc = createPeer();
+            await pc.setRemoteDescription(description);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit("signal", { description: pc.localDescription });
+          }
+          if (candidate && peer) await peer.addIceCandidate(candidate);
+        } catch (error) { say("Stream connection error: " + error.message); }
+      });
+      socket.on("owner-sharing", () => say("The owner has approved sharing. Waiting for the live connection…"));
+      socket.on("owner-disconnected", (message) => say(message || "The owner disconnected."));
+      socket.on("session-ended", (message) => {
+        say(message || "The session ended.");
+        cameraEl.srcObject = null; screenEl.srcObject = null;
+        if (peer) { peer.close(); peer = null; }
+      });
+      socket.on("disconnect", () => say("Connection to the server was lost."));
+    })();
+  </script>
+</body>
+</html>
